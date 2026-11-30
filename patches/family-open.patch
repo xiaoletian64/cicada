@@ -98,7 +98,7 @@ index bca75ab..056c7b9 100644
      fun noKeyText(): String = ling.provider.let { p ->
 diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt b/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt
 new file mode 100644
-index 0000000..9a3b9d9
+index 0000000..f8333af
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt
 @@ -0,0 +1,175 @@
@@ -213,7 +213,7 @@ index 0000000..9a3b9d9
 +        }, ui.lp(top = 12))
 +    }
 +
-+    private fun sourcesSection(column: LinearLayout, report: cicada.DailyDigest) {
++    private fun sourcesSection(column: LinearLayout, report: DailyDigest) {
 +        val seen = LinkedHashSet<String>()
 +        val rows = (report.points + report.questions + report.checks).mapNotNull { e ->
 +            val time = e.time.takeIf { t -> t.isNotEmpty() } ?: return@mapNotNull null
