@@ -1,3 +1,572 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 5b58e77..9813005 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -46,6 +46,7 @@
+         <activity android:name=".ListeningActivity" android:exported="false" android:parentActivityName=".MainActivity" android:launchMode="singleTop" />
+         <activity android:name=".RecordsActivity" android:exported="false" android:parentActivityName=".MainActivity" />
+         <activity android:name=".RecordActivity" android:exported="false" android:parentActivityName=".MainActivity" />
++        <activity android:name=".DailyReportActivity" android:exported="false" android:parentActivityName=".MainActivity" />
+         <activity android:name=".SettingsActivity" android:exported="false" android:parentActivityName=".MainActivity" />
+         <activity android:name=".AiServiceActivity" android:exported="false" android:parentActivityName=".SettingsActivity" />
+         <activity android:name=".VoicesActivity" android:exported="false" android:parentActivityName=".SettingsActivity" />
+diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/App.kt b/android/app/src/main/kotlin/com/wquguru/cicada/App.kt
+index bca75ab..056c7b9 100644
+--- a/android/app/src/main/kotlin/com/wquguru/cicada/App.kt
++++ b/android/app/src/main/kotlin/com/wquguru/cicada/App.kt
+@@ -1,8 +1,14 @@
+ package com.wquguru.cicada
+ 
++import android.Manifest
+ import android.app.Application
++import android.app.Notification
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
+ import android.content.Context
+ import android.content.Intent
++import android.content.pm.PackageManager
+ import android.media.MediaPlayer
+ import android.os.Build
+ import android.os.Handler
+@@ -42,6 +48,7 @@ class CicadaApp : Application() {
+     lateinit var ling: LingClient
+     lateinit var store: SessionStore
+     lateinit var notes: NotesEngine
++    lateinit var summaries: Summaries
+     lateinit var translator: Translator
+     lateinit var listen: ListenEngine
+     lateinit var vocabulary: Vocabulary
+@@ -90,6 +97,7 @@ class CicadaApp : Application() {
+         folderExport = FolderExporter(this)
+         background.execute { val t = System.currentTimeMillis(); store.load(); Log.d("store: loaded ${store.all().size} in ${System.currentTimeMillis() - t} ms") }
+         notes = NotesEngine(ling, store)
++        summaries = Summaries(ling, store, File(filesDir, "summaries"), onGenerated = ::notifyDaily, onChange = ::changed)
+         translator = Translator(ling)
+         translator.googleOff = settings.customOnly
+         listen = ListenEngine(ling, translator, store, notes, settings)
+@@ -119,6 +127,8 @@ class CicadaApp : Application() {
+             if (id.isEmpty()) folderExport.retry()
+             else if (store.get(id) == null) folderExport.deleted(id) else folderExport.saved(id)
+         } }
++        store.onChange { if (it.isEmpty()) main.post { summaries.autoGenerate() } }
++        main.post { summaries.autoGenerate() }
+         notes.finalDone = { id -> main.post { folderExport.settled(id) } }
+         main.post { folderExport.retry() }
+         ling.onChange(::changed)
+@@ -207,6 +217,7 @@ class CicadaApp : Application() {
+         overlayThisMeeting = false
+         overlay.collapsed = false
+         listen.start(source, kind)
++        listen.sessionId?.let { summaries.begin(it) }
+         startRecording()
+         watchEnd()
+         if (kind == "mic") background.execute { voice.warm() }
+@@ -379,6 +390,7 @@ class CicadaApp : Application() {
+ 
+     fun stopListening(endedAt: java.time.Instant? = null, then: (() -> Unit)? = null) {
+         voice.stop()
++        summaries.finish()
+         autoEnded = false
+         endWatch = null
+         setEnding(null)
+@@ -441,6 +453,25 @@ class CicadaApp : Application() {
+ 
+     fun saveSettings() { settings.save(); SpeakerLabels.voices = settings.speakerVoices; changed() }
+ 
++    // MARK: 每日总结通知
++
++    private fun notifyDaily(date: String) {
++        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
++        val nm = getSystemService(NotificationManager::class.java)
++        nm.createNotificationChannel(NotificationChannel("daily", Strings.L("每日总结"), NotificationManager.IMPORTANCE_DEFAULT))
++        val open = PendingIntent.getActivity(this, 20, Intent(this, DailyReportActivity::class.java).putExtra("date", date)
++            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
++        val at = try { java.time.LocalDate.parse(date).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant() } catch (_: Exception) { java.time.Instant.now() }
++        val n = Notification.Builder(this, "daily")
++            .setSmallIcon(R.drawable.ic_notification)
++            .setContentTitle(Strings.LF("%@的总结好了", MainActivity.day(at)))
++            .setContentText(Strings.L("点按查看"))
++            .setContentIntent(open)
++            .setAutoCancel(true)
++            .build()
++        nm.notify(3, n)
++    }
++
+     // MARK: AI 服务
+ 
+     fun noKeyText(): String = ling.provider.let { p ->
+diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt b/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt
+new file mode 100644
+index 0000000..ea83ce1
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt
+@@ -0,0 +1,97 @@
++package com.wquguru.cicada
++
++import android.app.Activity
++import android.content.res.ColorStateList
++import android.os.Bundle
++import android.view.Gravity
++import android.widget.LinearLayout
++import android.widget.ProgressBar
++import cicada.Strings.L
++import cicada.Strings.LF
++import java.time.LocalDate
++import java.time.ZoneId
++
++class DailyReportActivity : Activity() {
++    private lateinit var ui: Ui
++    private lateinit var body: LinearLayout
++    private var date: String = LocalDate.now().toString()
++    private var unobserve: (() -> Unit)? = null
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        ui = Ui(this)
++        date = savedInstanceState?.getString("date") ?: intent.getStringExtra("date") ?: LocalDate.now().toString()
++        body = ui.stack(0).apply { setPadding(ui.dp(20), ui.dp(6), ui.dp(20), ui.dp(32)) }
++        setContentView(ui.screen(this, null, back = true, ground = Palette.card, body = body,
++            actions = listOf(ui.roundButton(R.drawable.i_restore, L("重新生成"), onWhite = true) { cicada.summaries.regenerate(date) })))
++    }
++
++    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("date", date) }
++
++    override fun onResume() { super.onResume(); unobserve = cicada.observe(::render); render() }
++
++    override fun onPause() { super.onPause(); unobserve?.invoke(); unobserve = null }
++
++    private fun render() {
++        val app = cicada
++        body.removeAllViews()
++        val today = LocalDate.now()
++        val day = try { LocalDate.parse(date) } catch (_: Exception) { today }
++        val title = when (day) {
++            today -> L("今天的总结")
++            today.minusDays(1) -> L("昨天的总结")
++            else -> LF("%@的总结", MainActivity.day(day.atStartOfDay(ZoneId.systemDefault()).toInstant()))
++        }
++        body.addView(ui.title(title, 28f).apply { leading(1.2f) })
++        val report = app.summaries.daily(date)
++        val generating = app.summaries.generatingDate == date
++        val lines = app.summaries.lineCount(date)
++        if (generating) {
++            body.addView(generatingRow(), ui.lp(top = 18))
++            return
++        }
++        if (report == null || report.status == "failed") {
++            if (report != null && report.status == "failed")
++                body.addView(ui.text(L("没生成出来，再试一次吧"), 15f, Palette.link), ui.lp(top = 14))
++            if (lines >= Summaries.MIN_LINES)
++                body.addView(ui.button(if (report == null) L("生成今天的总结") else L("重新生成"), "primary") { cicada.summaries.regenerate(date) }, ui.lp(top = 16))
++            else
++                body.addView(ui.text(if (lines > 0) L("听到的话还太少，多听一会儿再来") else L("今天还没有内容"), 15f, Palette.secondary), ui.lp(top = 14))
++            return
++        }
++        report.generatedAt?.let { body.addView(ui.text(LF("%@ 生成", MainActivity.time(it)), 13f, Palette.secondary), ui.lp(top = 6)) }
++        section(L("说了什么"), report.points, checks = false)
++        section(L("问了哪些问题"), report.questions, checks = false)
++        section(L("哪些说法要注意"), report.checks, checks = true)
++        if (report.points.isEmpty() && report.questions.isEmpty() && report.checks.isEmpty())
++            body.addView(ui.text(L("还没有内容"), 15f, Palette.secondary), ui.lp(top = 14))
++    }
++
++    private fun section(label: String, items: List<DigestItem>, checks: Boolean) {
++        if (items.isEmpty()) return
++        body.addView(ui.notesLabel(label), ui.lp(top = 24))
++        items.forEach { body.addView(itemView(it, checks), ui.lp(top = 12)) }
++    }
++
++    private fun itemView(it: DigestItem, checks: Boolean): LinearLayout {
++        val box = ui.stack(2)
++        val head = if (checks && it.verdict.isNotEmpty()) "${it.verdict}：${it.text}" else it.text
++        box.addView(NotesViews.bullet(ui, head, Ui.Type.BODY))
++        if (it.correction.isNotEmpty())
++            box.addView(ui.text("${L("更正")}：${it.correction}", 14f, Palette.ink).apply { leading(1.45f) }, ui.lp(top = 4).apply { leftMargin = ui.dp(15) })
++        val src = listOfNotNull(it.time.takeIf { t -> t.isNotEmpty() }, it.quote.takeIf { q -> q.isNotEmpty() }?.let { q -> "「$q」" }).joinToString(" · ")
++        if (src.isNotEmpty())
++            box.addView(ui.text(src, 12f, Palette.tertiary), ui.lp(top = 2).apply { leftMargin = ui.dp(15) })
++        return box
++    }
++
++    private fun generatingRow(): LinearLayout = LinearLayout(this).apply {
++        orientation = LinearLayout.HORIZONTAL
++        gravity = Gravity.CENTER_VERTICAL
++        addView(ProgressBar(this@DailyReportActivity).apply {
++            isIndeterminate = true
++            indeterminateTintList = ColorStateList.valueOf(Palette.accent)
++        }, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)))
++        addView(ui.text(L("正在生成…"), 14f, Palette.secondary), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = ui.dp(12) })
++    }
++}
+diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/ListeningActivity.kt b/android/app/src/main/kotlin/com/wquguru/cicada/ListeningActivity.kt
+index 0d22dc9..be63c1b 100644
+--- a/android/app/src/main/kotlin/com/wquguru/cicada/ListeningActivity.kt
++++ b/android/app/src/main/kotlin/com/wquguru/cicada/ListeningActivity.kt
+@@ -175,7 +175,7 @@ class ListeningActivity : Activity() {
+         updateSay()
+         sourceText.text = NotesViews.sourceLine(app)
+         toast?.refresh()
+-        val key = NotesViews.liveKey(app) + tab + app.listen.spoken
++        val key = NotesViews.liveKey(app) + tab + app.listen.spoken + app.summaries.liveKey()
+         if (key == shown) return
+         shown = key
+         tabsHost.removeAllViews()
+@@ -191,6 +191,7 @@ class ListeningActivity : Activity() {
+             content.addView(NotesViews.bubbles(ui, app, 12))
+             scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+         } else {
++            app.summaries.recentCards().forEach { c -> content.addView(SummariesViews.card(ui, c)) }
+             val card = NotesViews.notesBody(ui, app.notes.notes, app.notes.status, app.listen.listening, heard = NotesViews.currentLines(app).size).apply {
+                 background = ui.rounded(Palette.card, 22)
+                 setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(20))
+diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/MainActivity.kt b/android/app/src/main/kotlin/com/wquguru/cicada/MainActivity.kt
+index 22d9805..55afc8b 100644
+--- a/android/app/src/main/kotlin/com/wquguru/cicada/MainActivity.kt
++++ b/android/app/src/main/kotlin/com/wquguru/cicada/MainActivity.kt
+@@ -195,11 +195,15 @@ class MainActivity : Activity() {
+         val app = cicada
+         val sessions = app.store.all().take(60)
+         val liveId = if (app.listen.listening) app.listen.sessionId else null
+-        val key = sessions.joinToString { "${it.id}:${SessionStore.displayTitle(it)}:${it.lines.size}:${it.endedAt}:${it.notes?.todos?.size}" } + liveId + app.store.loaded
++        val key = sessions.joinToString { "${it.id}:${SessionStore.displayTitle(it)}:${it.lines.size}:${it.endedAt}:${it.notes?.todos?.size}" } + liveId + app.store.loaded + app.summaries.dailyKey()
+         if (key == shownRecent) return
+         shownRecent = key
+         recent.removeAllViews()
+         val column = ui.stack(0)
++        dailyEntry(app)?.let {
++            column.addView(ui.sectionLabel(L("每日总结")))
++            column.addView(ui.group(listOf(it)))
++        }
+         if (sessions.isEmpty() && !app.store.loaded) column.addView(android.widget.ProgressBar(this).apply { isIndeterminate = true; contentDescription = L("正在加载…") }, ui.lp(top = 16, width = ui.dp(32), height = ui.dp(32)))
+         else if (sessions.isEmpty()) column.addView(ui.helper(L("还没有会议记录")).apply { setPadding(ui.dp(16), ui.dp(20), 0, 0) })
+         val days = LinkedHashMap<String, MutableList<Session>>()
+@@ -211,6 +215,23 @@ class MainActivity : Activity() {
+         recent.addView(column)
+     }
+ 
++    private fun dailyEntry(app: CicadaApp): LinearLayout? {
++        val date = LocalDate.now().toString()
++        val generating = app.summaries.generatingDate == date
++        val report = app.summaries.daily(date)
++        val lines = app.summaries.lineCount(date)
++        if (report == null && !generating && lines == 0) return null
++        val meta = when {
++            generating -> L("正在生成…")
++            report == null -> if (lines >= Summaries.MIN_LINES) L("可以生成了") else L("还没生成")
++            report.status == "failed" -> L("没生成出来 · 点按重试")
++            else -> report.generatedAt?.let { LF("%@ 生成", time(it)) } ?: L("已生成")
++        }
++        return ui.listRow(L("今天的总结"), meta, leading = ui.tile(R.drawable.i_doc, 40, Palette.accentPale, Palette.link)) {
++            startActivity(Intent(this@MainActivity, DailyReportActivity::class.java))
++        }
++    }
++
+     private fun chooseTarget() {
+         val app = cicada
+         val options = listOf("system" to L("跟随系统")) + Languages.targets.map { it.code to it.name }
+diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/Summaries.kt b/android/app/src/main/kotlin/com/wquguru/cicada/Summaries.kt
+new file mode 100644
+index 0000000..2f23e82
+--- /dev/null
++++ b/android/app/src/main/kotlin/com/wquguru/cicada/Summaries.kt
+@@ -0,0 +1,296 @@
++package com.wquguru.cicada
++
++import android.widget.LinearLayout
++import cicada.Iso8601
++import cicada.Json
++import cicada.LingClient
++import cicada.Log
++import cicada.Priority
++import cicada.SessionStore
++import cicada.arr
++import cicada.num
++import cicada.obj
++import cicada.str
++import java.io.File
++import java.time.Instant
++import java.time.LocalDate
++import java.time.ZoneId
++import java.time.format.DateTimeFormatter
++import java.util.concurrent.Executors
++import java.util.concurrent.ScheduledFuture
++import java.util.concurrent.TimeUnit
++
++class DigestCard(val start: Double, val end: Double, val label: String, val text: String) {
++    fun toJson(): Map<String, Any?> = mapOf("start" to start, "end" to end, "label" to label, "text" to text)
++
++    companion object {
++        fun from(o: Map<String, Any?>) = DigestCard(o["start"].num() ?: 0.0, o["end"].num() ?: 0.0, o["label"].str() ?: "", o["text"].str() ?: "")
++    }
++}
++
++class DigestItem(val text: String, val time: String = "", val quote: String = "", val verdict: String = "", val correction: String = "") {
++    fun toJson(): Map<String, Any?> = mapOf("text" to text, "time" to time, "quote" to quote, "verdict" to verdict, "correction" to correction)
++
++    companion object {
++        fun from(v: Any?): DigestItem? {
++            val s = v as? String
++            if (s != null) return if (s.isBlank()) null else DigestItem(s.trim())
++            val o = v.obj() ?: return null
++            val text = o["text"].str()?.trim() ?: ""
++            if (text.isEmpty()) return null
++            return DigestItem(text, o["time"].str()?.trim() ?: "", o["quote"].str()?.trim() ?: "",
++                o["verdict"].str()?.trim() ?: "", o["correction"].str()?.trim() ?: "")
++        }
++    }
++}
++
++class DailyDigest(val date: String, var status: String = "done", var generatedAt: Instant? = null,
++                  var points: List<DigestItem> = emptyList(), var questions: List<DigestItem> = emptyList(),
++                  var checks: List<DigestItem> = emptyList()) {
++    fun toJson(): Map<String, Any?> = mapOf("date" to date, "status" to status, "generatedAt" to generatedAt?.let(Iso8601::write),
++        "points" to points.map { it.toJson() }, "questions" to questions.map { it.toJson() }, "checks" to checks.map { it.toJson() })
++
++    companion object {
++        fun from(o: Map<String, Any?>) = DailyDigest(o["date"].str() ?: "", o["status"].str() ?: "done", Iso8601.read(o["generatedAt"].str()),
++            o["points"].arr().mapNotNull { DigestItem.from(it) }, o["questions"].arr().mapNotNull { DigestItem.from(it) },
++            o["checks"].arr().mapNotNull { DigestItem.from(it) })
++    }
++}
++
++class Summaries(private val ling: LingClient, private val store: SessionStore, private val dir: File,
++                private val onGenerated: (String) -> Unit, private val onChange: () -> Unit) {
++    private val timer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "Summaries").apply { isDaemon = true } }
++    private val work = Executors.newSingleThreadExecutor { r -> Thread(r, "SummariesWork").apply { isDaemon = true } }
++    private var tick: ScheduledFuture<*>? = null
++    private val gate = Any()
++    private val dayCache = HashMap<String, DailyDigest?>()
++    private var next = 0.0
++    private var attempts = 0
++    private var cards = mutableListOf<DigestCard>()
++    @Volatile var sessionId: String? = null; private set
++    @Volatile private var inFlight = false
++    @Volatile var generatingDate: String? = null; private set
++    @Volatile private var queued = false
++
++    // MARK: 小结卡
++
++    fun begin(id: String) {
++        sessionId = id
++        synchronized(gate) {
++            val st = readLive(id)
++            cards = st.second.toMutableList()
++            next = st.first
++            attempts = 0
++        }
++        tick?.cancel(false)
++        tick = timer.scheduleWithFixedDelay({ ticked() }, 15, 15, TimeUnit.SECONDS)
++    }
++
++    fun finish() {
++        tick?.cancel(false); tick = null
++        sessionId = null
++    }
++
++    fun recentCards(): List<DigestCard> = synchronized(gate) { cards.takeLast(3).reversed() }
++
++    fun liveKey(): String = synchronized(gate) {
++        val last = cards.lastOrNull() ?: return ""
++        "${cards.size}:${last.start}:${last.text.hashCode()}"
++    }
++
++    private fun liveFile(id: String) = File(dir, "live-$id.json")
++
++    private fun readLive(id: String): Pair<Double, List<DigestCard>> {
++        val f = liveFile(id)
++        if (!f.isFile) return WINDOW to emptyList()
++        val o = try { Json.parseObject(f.readText()) } catch (_: Exception) { null } ?: return WINDOW to emptyList()
++        val saved = o["cards"].arr().mapNotNull { it.obj()?.let(DigestCard::from) }
++        val at = o["next"].num() ?: (saved.lastOrNull()?.end?.plus(WINDOW) ?: WINDOW)
++        return at to saved
++    }
++
++    private fun ticked() {
++        val id = sessionId ?: return
++        if (inFlight) return
++        val lines = store.lines(id)
++        if (lines.isEmpty()) return
++        val boundary = synchronized(gate) { next }
++        if (lines.last().t < boundary) return
++        if (attempts >= 2) { Log.d("summaries: window $boundary failed twice, skipped"); advance(id, boundary + WINDOW); return }
++        work.execute { makeCard(id, boundary) }
++    }
++
++    private fun makeCard(id: String, boundary: Double) {
++        if (inFlight) return
++        inFlight = true
++        try {
++            val s = store.get(id) ?: return
++            val from = boundary - WINDOW
++            val inWindow = store.lines(id).filter { it.t >= from && it.t < boundary }
++            if (inWindow.isEmpty()) { advance(id, boundary + WINDOW); return }
++            val label = "${clock(s.startedAt, from)}-${clock(s.startedAt, boundary)}"
++            val body = inWindow.joinToString("\n") { "[${clock(s.startedAt, it.t)}] ${it.shown}" }
++            val prompt = "下面是一场直播 $label 这10分钟的转写，每行开头是当天的钟点时间。\n\n$body\n\n" +
++                "用不超过80个字小结这10分钟讲了什么。只依据转写内容，不要编造。直接输出小结正文，不要任何标题、引号、前缀或说明。"
++            val text = try {
++                ling.chat(prompt, "Summarise these lines. Write in Simplified Chinese.", Priority.Notes, maxTokens = 300, timeout = 90.0)
++            } catch (e: Exception) { Log.d("summaries: card failed ${e.javaClass.simpleName}"); null }
++            if (text.isNullOrBlank()) {
++                synchronized(gate) { attempts += 1 }
++                return
++            }
++            synchronized(gate) {
++                cards.add(DigestCard(from, boundary, label, text.trim()))
++                attempts = 0
++                next = boundary + WINDOW
++                saveLive(id)
++            }
++            Log.d("summaries: card $label (${text.trim().length} chars)")
++            onChange()
++        } finally { inFlight = false }
++    }
++
++    private fun advance(id: String, at: Double) {
++        synchronized(gate) { next = at; attempts = 0; saveLive(id) }
++    }
++
++    private fun saveLive(id: String) {
++        try {
++            dir.mkdirs()
++            liveFile(id).writeText(Json.write(mapOf("next" to next, "cards" to cards.map { it.toJson() }), pretty = false))
++        } catch (e: Exception) { Log.d("summaries: save failed ${e.javaClass.simpleName}") }
++    }
++
++    // MARK: 每日总结
++
++    private fun dayFile(date: String) = File(dir, "day-$date.json")
++
++    fun daily(date: String): DailyDigest? = synchronized(dayCache) { dayCache.getOrPut(date) { readDay(date) } }
++
++    private fun readDay(date: String): DailyDigest? {
++        val f = dayFile(date)
++        if (!f.isFile) return null
++        return try { Json.parseObject(f.readText())?.let(DailyDigest::from) } catch (_: Exception) { null }
++    }
++
++    fun dailyKey(): String {
++        val d = today()
++        if (generatingDate == d) return "$d:generating"
++        val r = daily(d) ?: return "$d:none"
++        return "$d:${r.status}:${r.generatedAt}:${r.points.size}:${r.questions.size}:${r.checks.size}"
++    }
++
++    fun lineCount(date: String): Int = dailyLines(date).size
++
++    private fun today(): String = LocalDate.now().toString()
++
++    private fun dailyLines(date: String): List<Pair<String, String>> {
++        val zone = ZoneId.systemDefault()
++        val day = try { LocalDate.parse(date) } catch (_: Exception) { return emptyList() }
++        val out = mutableListOf<Pair<String, String>>()
++        for (s in store.all()) {
++            if (s.startedAt.atZone(zone).toLocalDate() != day) continue
++            for (l in store.lines(s.id)) {
++                val shown = l.shown.trim()
++                if (shown.isNotEmpty()) out.add(clock(s.startedAt, l.t) to shown)
++            }
++        }
++        return out.sortedBy { it.first }
++    }
++
++    fun autoGenerate() {
++        if (queued) return
++        val today = LocalDate.now()
++        val pending = listOf(today.minusDays(1).toString(), today.toString()).filter { daily(it)?.status != "done" }
++        if (pending.isEmpty() || generatingDate != null) return
++        queued = true
++        work.execute {
++            try {
++                for (date in pending) {
++                    val lines = dailyLines(date)
++                    if (lines.size < MIN_LINES) continue
++                    generatingDate = date
++                    onChange()
++                    try { generateDaily(date, lines) } finally { generatingDate = null }
++                }
++            } finally { queued = false }
++        }
++    }
++
++    fun regenerate(date: String) {
++        if (generatingDate != null) return
++        val lines = dailyLines(date)
++        if (lines.size < MIN_LINES) return
++        generatingDate = date
++        onChange()
++        work.execute { try { generateDaily(date, lines) } finally { generatingDate = null } }
++    }
++
++    private fun generateDaily(date: String, lines: List<Pair<String, String>>) {
++        val body = lines.joinToString("\n") { "[${it.first}] ${it.second}" }
++        val prompt = "下面是一场直播今天的完整转写，每行开头是当天的钟点时间。\n\n$body\n\n" +
++            "根据转写生成今天的总结，返回 JSON，格式：\n" +
++            "{\"points\": [{\"text\": \"要点\", \"time\": \"HH:mm\", \"quote\": \"原话短引用\"}], " +
++            "\"questions\": [{\"text\": \"提出的问题\", \"time\": \"HH:mm\", \"quote\": \"原话短引用\"}], " +
++            "\"checks\": [{\"text\": \"主讲人的说法\", \"verdict\": \"不对\" 或 \"存疑\", \"correction\": \"更正或存疑原因\", \"time\": \"HH:mm\", \"quote\": \"原话短引用\"}]}\n\n" +
++            "规则：\n" +
++            "- points：今天讲了什么，3-8条，每条一句话。\n" +
++            "- questions：转写里提出的疑问；没有就空数组。\n" +
++            "- checks：主讲人说法里明显不对或存疑的地方，只列有把握的错误，没把握的 verdict 写\"存疑\"；没有就空数组。\n" +
++            "- 每条的 quote 必须是转写里的原话短引用（不超过20个字），time 用那句话行首的时间，绝不编造。\n" +
++            "- text 和 correction 用简体中文，简短。\n"
++        var done: DailyDigest? = null
++        for (attempt in 1..2) {
++            val raw = try {
++                ling.chat(prompt, "Generate the daily summary. Return JSON only.", Priority.Notes, json = true, maxTokens = 2500, timeout = 120.0)
++            } catch (e: Exception) { Log.d("summaries: daily attempt $attempt failed ${e.javaClass.simpleName}"); null } ?: continue
++            done = parseDaily(date, raw)
++            if (done != null) break
++            Log.d("summaries: daily attempt $attempt unparsable")
++        }
++        if (done == null) {
++            Log.d("summaries: daily failed")
++            persist(DailyDigest(date, status = "failed"))
++        } else {
++            persist(done)
++            onGenerated(date)
++        }
++        onChange()
++    }
++
++    private fun parseDaily(date: String, raw: String): DailyDigest? {
++        val a = raw.indexOf('{'); val b = raw.lastIndexOf('}')
++        if (a < 0 || b <= a) return null
++        val root = Json.parseObject(raw.substring(a, b + 1)) ?: return null
++        fun items(key: String) = root[key].arr().mapNotNull { DigestItem.from(it) }
++        val points = items("points"); val questions = items("questions"); val checks = items("checks")
++        if (points.isEmpty() && questions.isEmpty() && checks.isEmpty()) return null
++        return DailyDigest(date, "done", Instant.now(), points, questions, checks)
++    }
++
++    private fun persist(d: DailyDigest) {
++        try {
++            dir.mkdirs()
++            dayFile(d.date).writeText(Json.write(d.toJson(), pretty = false))
++            synchronized(dayCache) { dayCache[d.date] = d }
++        } catch (e: Exception) { Log.d("summaries: daily save failed ${e.javaClass.simpleName}") }
++    }
++
++    companion object {
++        const val WINDOW = 600.0
++        const val MIN_LINES = 5
++
++        fun clock(startedAt: Instant, t: Double): String =
++            DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(startedAt.plusSeconds(t.toLong()))
++    }
++}
++
++object SummariesViews {
++    fun card(ui: Ui, c: DigestCard): LinearLayout = LinearLayout(ui.context).apply {
++        orientation = LinearLayout.VERTICAL
++        background = ui.rounded(Palette.card, 22)
++        setPadding(ui.dp(16), ui.dp(13), ui.dp(16), ui.dp(13))
++        addView(ui.text(c.label, 12f, Palette.link, bold = true, lines = 1).apply { fontFeatureSettings = "tnum" })
++        addView(ui.text(c.text, 14f, Palette.ink).apply { leading(1.45f) }, ui.lp(top = 6))
++    }
++}
 diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
 index 6d06ab2..d2d5eaa 100644
 --- a/android/app/src/main/res/values/strings.xml
