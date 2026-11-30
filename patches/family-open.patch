@@ -98,16 +98,20 @@ index bca75ab..056c7b9 100644
      fun noKeyText(): String = ling.provider.let { p ->
 diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt b/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt
 new file mode 100644
-index 0000000..ea83ce1
+index 0000000..9a3b9d9
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,175 @@
 +package com.wquguru.cicada
 +
 +import android.app.Activity
 +import android.content.res.ColorStateList
++import android.graphics.drawable.ColorDrawable
 +import android.os.Bundle
 +import android.view.Gravity
++import android.view.View
++import android.widget.FrameLayout
++import android.widget.ImageView
 +import android.widget.LinearLayout
 +import android.widget.ProgressBar
 +import cicada.Strings.L
@@ -125,9 +129,9 @@ index 0000000..ea83ce1
 +        super.onCreate(savedInstanceState)
 +        ui = Ui(this)
 +        date = savedInstanceState?.getString("date") ?: intent.getStringExtra("date") ?: LocalDate.now().toString()
-+        body = ui.stack(0).apply { setPadding(ui.dp(20), ui.dp(6), ui.dp(20), ui.dp(32)) }
-+        setContentView(ui.screen(this, null, back = true, ground = Palette.card, body = body,
-+            actions = listOf(ui.roundButton(R.drawable.i_restore, L("重新生成"), onWhite = true) { cicada.summaries.regenerate(date) })))
++        body = ui.stack(0)
++        setContentView(ui.screen(this, null, back = true, ground = PAGE_BG, body = body,
++            actions = listOf(ui.roundButton(R.drawable.i_restore, L("重新生成"), onWhite = false) { cicada.summaries.regenerate(date) })))
 +    }
 +
 +    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("date", date) }
@@ -141,52 +145,113 @@ index 0000000..ea83ce1
 +        body.removeAllViews()
 +        val today = LocalDate.now()
 +        val day = try { LocalDate.parse(date) } catch (_: Exception) { today }
++        val report = app.summaries.daily(date)
++        val generating = app.summaries.generatingDate == date
++        body.addView(headerArt(generating, report?.checks?.isNotEmpty() == true))
++        val column = ui.stack(0).apply { setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(28)) }
++        body.addView(column)
 +        val title = when (day) {
 +            today -> L("今天的总结")
 +            today.minusDays(1) -> L("昨天的总结")
 +            else -> LF("%@的总结", MainActivity.day(day.atStartOfDay(ZoneId.systemDefault()).toInstant()))
 +        }
-+        body.addView(ui.title(title, 28f).apply { leading(1.2f) })
-+        val report = app.summaries.daily(date)
-+        val generating = app.summaries.generatingDate == date
-+        val lines = app.summaries.lineCount(date)
++        column.addView(ui.text(title, 15f, MUTED, bold = true))
++        column.addView(ui.text(L("今天的直播都帮你听完啦！重点和要留神的地方，都给你圈出来了～"), 20f, INK, bold = true).apply { leading(1.4f) }, ui.lp(top = 10))
 +        if (generating) {
-+            body.addView(generatingRow(), ui.lp(top = 18))
++            column.addView(generatingRow(), ui.lp(top = 20))
 +            return
 +        }
++        val lines = app.summaries.lineCount(date)
 +        if (report == null || report.status == "failed") {
 +            if (report != null && report.status == "failed")
-+                body.addView(ui.text(L("没生成出来，再试一次吧"), 15f, Palette.link), ui.lp(top = 14))
++                column.addView(ui.text(L("没生成出来，再试一次吧"), 15f, ACCENT), ui.lp(top = 16))
 +            if (lines >= Summaries.MIN_LINES)
-+                body.addView(ui.button(if (report == null) L("生成今天的总结") else L("重新生成"), "primary") { cicada.summaries.regenerate(date) }, ui.lp(top = 16))
++                column.addView(ui.button(if (report == null) L("生成今天的总结") else L("重新生成"), "primary") { cicada.summaries.regenerate(date) }, ui.lp(top = 16))
 +            else
-+                body.addView(ui.text(if (lines > 0) L("听到的话还太少，多听一会儿再来") else L("今天还没有内容"), 15f, Palette.secondary), ui.lp(top = 14))
++                column.addView(ui.text(if (lines > 0) L("听到的话还太少，多听一会儿再来") else L("今天还没有内容"), 15f, MUTED), ui.lp(top = 16))
 +            return
 +        }
-+        report.generatedAt?.let { body.addView(ui.text(LF("%@ 生成", MainActivity.time(it)), 13f, Palette.secondary), ui.lp(top = 6)) }
-+        section(L("说了什么"), report.points, checks = false)
-+        section(L("问了哪些问题"), report.questions, checks = false)
-+        section(L("哪些说法要注意"), report.checks, checks = true)
-+        if (report.points.isEmpty() && report.questions.isEmpty() && report.checks.isEmpty())
-+            body.addView(ui.text(L("还没有内容"), 15f, Palette.secondary), ui.lp(top = 14))
++        section(column, L("今日看点"), report.points, numbered = true, leadingLine = false)
++        section(column, L("知了锐评"), report.checks, checks = true)
++        section(column, L("问了哪些问题"), report.questions)
++        quoteBlock(column, report.quote)
++        sourcesSection(column, report)
++        column.addView(ui.text(LF("—— 张悦做的总结器 · 第 %lld 期 · %@", app.summaries.issueNumber(), date), 13f, MUTED), ui.lp(top = 24))
++        column.addView(ui.text(L("形象：鱼塘美图池 · 画风 koharunee（CC BY-NC-SA）"), 12f, MUTED), ui.lp(top = 8))
 +    }
 +
-+    private fun section(label: String, items: List<DigestItem>, checks: Boolean) {
++    private fun section(column: LinearLayout, label: String, items: List<DigestItem>, checks: Boolean = false,
++                        numbered: Boolean = false, leadingLine: Boolean = true) {
 +        if (items.isEmpty()) return
-+        body.addView(ui.notesLabel(label), ui.lp(top = 24))
-+        items.forEach { body.addView(itemView(it, checks), ui.lp(top = 12)) }
++        if (leadingLine) column.addView(divider(), ui.lp(top = 20))
++        column.addView(ui.text(label, 18f, ACCENT, bold = true), ui.lp(top = if (leadingLine) 14 else 20))
++        items.forEachIndexed { i, it -> column.addView(itemView(it, checks, if (numbered) "${i + 1}." else ""), ui.lp(top = 12)) }
 +    }
 +
-+    private fun itemView(it: DigestItem, checks: Boolean): LinearLayout {
-+        val box = ui.stack(2)
-+        val head = if (checks && it.verdict.isNotEmpty()) "${it.verdict}：${it.text}" else it.text
-+        box.addView(NotesViews.bullet(ui, head, Ui.Type.BODY))
-+        if (it.correction.isNotEmpty())
-+            box.addView(ui.text("${L("更正")}：${it.correction}", 14f, Palette.ink).apply { leading(1.45f) }, ui.lp(top = 4).apply { leftMargin = ui.dp(15) })
-+        val src = listOfNotNull(it.time.takeIf { t -> t.isNotEmpty() }, it.quote.takeIf { q -> q.isNotEmpty() }?.let { q -> "「$q」" }).joinToString(" · ")
-+        if (src.isNotEmpty())
-+            box.addView(ui.text(src, 12f, Palette.tertiary), ui.lp(top = 2).apply { leftMargin = ui.dp(15) })
++    private fun itemView(it: DigestItem, checks: Boolean, prefix: String): LinearLayout {
++        val box = ui.stack(4)
++        box.addView(ui.text(if (prefix.isEmpty()) it.text else "$prefix ${it.text}", 16f, INK).apply { leading(1.45f) })
++        if (checks && it.correction.isNotEmpty()) {
++            val fix = if (it.verdict.isNotEmpty()) "${it.verdict}：${it.correction}" else it.correction
++            box.addView(ui.text(fix, 15f, INK).apply { leading(1.4f) }, ui.lp(top = 4))
++        }
++        if (checks) {
++            val src = listOfNotNull(it.time.takeIf { t -> t.isNotEmpty() }, it.quote.takeIf { q -> q.isNotEmpty() }?.let { q -> "「$q」" }).joinToString(" ")
++            if (src.isNotEmpty()) box.addView(ui.text(L("出处") + " " + src, 13f, MUTED), ui.lp(top = 4))
++        }
 +        return box
++    }
++
++    private fun quoteBlock(column: LinearLayout, text: String) {
++        if (text.isEmpty()) return
++        column.addView(divider(), ui.lp(top = 20))
++        column.addView(ui.text(L("今日一句"), 18f, ACCENT, bold = true), ui.lp(top = 14))
++        column.addView(ui.text("「$text」", 17f, INK, bold = true).apply {
++            leading(1.5f)
++            background = ui.rounded(QUOTE_BG, 16)
++            setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(16))
++        }, ui.lp(top = 12))
++    }
++
++    private fun sourcesSection(column: LinearLayout, report: cicada.DailyDigest) {
++        val seen = LinkedHashSet<String>()
++        val rows = (report.points + report.questions + report.checks).mapNotNull { e ->
++            val time = e.time.takeIf { t -> t.isNotEmpty() } ?: return@mapNotNull null
++            val quote = e.quote.takeIf { q -> q.isNotEmpty() } ?: return@mapNotNull null
++            if (!seen.add("$time|$quote")) null else "$time 「$quote」"
++        }
++        if (rows.isEmpty()) return
++        column.addView(ui.text(L("出处回看"), 15f, MUTED, bold = true), ui.lp(top = 24))
++        rows.forEach { column.addView(ui.text(it, 14f, MUTED).apply { leading(1.4f) }, ui.lp(top = 6)) }
++    }
++
++    private fun divider(): View = View(this).apply {
++        setBackgroundColor(LINE)
++        layoutParams = LinearLayout.LayoutParams(-1, ui.dp(1))
++    }
++
++    private fun headerArt(generating: Boolean, hasChecks: Boolean): View {
++        val frame = FrameLayout(this).apply {
++            background = ColorDrawable(HEADER_BG)
++            layoutParams = LinearLayout.LayoutParams(-1, ui.dp(HEADER_DP))
++        }
++        val name = if (hasChecks && !generating) SAFE_ART else pick(date)
++        val b = if (name.isEmpty()) null else SummariesViews.bitmap(this, name)
++        if (b != null) {
++            val iv = ImageView(this).apply {
++                setImageBitmap(b)
++                scaleType = ImageView.ScaleType.FIT_CENTER
++                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++            }
++            frame.addView(iv, FrameLayout.LayoutParams(ui.dp(ART_DP), ui.dp(ART_DP), Gravity.CENTER))
++        }
++        return frame
++    }
++
++    private fun pick(date: String): String {
++        val names = try { assets.list("art")?.filter { it.endsWith(".webp") }?.sorted() } catch (_: Exception) { null } ?: return ""
++        if (names.isEmpty()) return ""
++        return names[Math.floorMod(date.hashCode(), names.size)]
 +    }
 +
 +    private fun generatingRow(): LinearLayout = LinearLayout(this).apply {
@@ -194,9 +259,22 @@ index 0000000..ea83ce1
 +        gravity = Gravity.CENTER_VERTICAL
 +        addView(ProgressBar(this@DailyReportActivity).apply {
 +            isIndeterminate = true
-+            indeterminateTintList = ColorStateList.valueOf(Palette.accent)
++            indeterminateTintList = ColorStateList.valueOf(ACCENT)
 +        }, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)))
-+        addView(ui.text(L("正在生成…"), 14f, Palette.secondary), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = ui.dp(12) })
++        addView(ui.text(L("正在生成…"), 14f, MUTED), LinearLayout.LayoutParams(-2, -2).apply { leftMargin = ui.dp(12) })
++    }
++
++    companion object {
++        private val PAGE_BG = android.graphics.Color.parseColor("#EDF2FA")
++        private val INK = android.graphics.Color.parseColor("#2B3B55")
++        private val ACCENT = android.graphics.Color.parseColor("#4A7BD9")
++        private val MUTED = android.graphics.Color.parseColor("#78869E")
++        private val QUOTE_BG = android.graphics.Color.parseColor("#E2ECFA")
++        private val HEADER_BG = android.graphics.Color.parseColor("#D7E4F6")
++        private val LINE = android.graphics.Color.parseColor("#D6E0F0")
++        private const val HEADER_DP = 500
++        private const val ART_DP = 430
++        private const val SAFE_ART = "deepseek-bao-bi-jujue.webp"
 +    }
 +}
 diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/ListeningActivity.kt b/android/app/src/main/kotlin/com/wquguru/cicada/ListeningActivity.kt
@@ -267,10 +345,10 @@ index 22d9805..55afc8b 100644
          val options = listOf("system" to L("跟随系统")) + Languages.targets.map { it.code to it.name }
 diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/Summaries.kt b/android/app/src/main/kotlin/com/wquguru/cicada/Summaries.kt
 new file mode 100644
-index 0000000..2f23e82
+index 0000000..3840ed5
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/wquguru/cicada/Summaries.kt
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,339 @@
 +package com.wquguru.cicada
 +
 +import android.widget.LinearLayout
@@ -319,14 +397,15 @@ index 0000000..2f23e82
 +
 +class DailyDigest(val date: String, var status: String = "done", var generatedAt: Instant? = null,
 +                  var points: List<DigestItem> = emptyList(), var questions: List<DigestItem> = emptyList(),
-+                  var checks: List<DigestItem> = emptyList()) {
++                  var checks: List<DigestItem> = emptyList(), var quote: String = "") {
 +    fun toJson(): Map<String, Any?> = mapOf("date" to date, "status" to status, "generatedAt" to generatedAt?.let(Iso8601::write),
-+        "points" to points.map { it.toJson() }, "questions" to questions.map { it.toJson() }, "checks" to checks.map { it.toJson() })
++        "points" to points.map { it.toJson() }, "questions" to questions.map { it.toJson() }, "checks" to checks.map { it.toJson() },
++        "quote" to quote)
 +
 +    companion object {
 +        fun from(o: Map<String, Any?>) = DailyDigest(o["date"].str() ?: "", o["status"].str() ?: "done", Iso8601.read(o["generatedAt"].str()),
 +            o["points"].arr().mapNotNull { DigestItem.from(it) }, o["questions"].arr().mapNotNull { DigestItem.from(it) },
-+            o["checks"].arr().mapNotNull { DigestItem.from(it) })
++            o["checks"].arr().mapNotNull { DigestItem.from(it) }, o["quote"].str()?.trim() ?: "")
 +    }
 +}
 +
@@ -450,7 +529,7 @@ index 0000000..2f23e82
 +        val d = today()
 +        if (generatingDate == d) return "$d:generating"
 +        val r = daily(d) ?: return "$d:none"
-+        return "$d:${r.status}:${r.generatedAt}:${r.points.size}:${r.questions.size}:${r.checks.size}"
++        return "$d:${r.status}:${r.generatedAt}:${r.points.size}:${r.questions.size}:${r.checks.size}:${r.quote.hashCode()}"
 +    }
 +
 +    fun lineCount(date: String): Int = dailyLines(date).size
@@ -505,12 +584,14 @@ index 0000000..2f23e82
 +            "根据转写生成今天的总结，返回 JSON，格式：\n" +
 +            "{\"points\": [{\"text\": \"要点\", \"time\": \"HH:mm\", \"quote\": \"原话短引用\"}], " +
 +            "\"questions\": [{\"text\": \"提出的问题\", \"time\": \"HH:mm\", \"quote\": \"原话短引用\"}], " +
-+            "\"checks\": [{\"text\": \"主讲人的说法\", \"verdict\": \"不对\" 或 \"存疑\", \"correction\": \"更正或存疑原因\", \"time\": \"HH:mm\", \"quote\": \"原话短引用\"}]}\n\n" +
++            "\"checks\": [{\"text\": \"主讲人的说法\", \"verdict\": \"不对\" 或 \"存疑\", \"correction\": \"更正或存疑原因\", \"time\": \"HH:mm\", \"quote\": \"原话短引用\"}], " +
++            "\"quote\": \"给老人的一句忠告口诀\"}\n\n" +
 +            "规则：\n" +
 +            "- points：今天讲了什么，3-8条，每条一句话。\n" +
 +            "- questions：转写里提出的疑问；没有就空数组。\n" +
 +            "- checks：主讲人说法里明显不对或存疑的地方，只列有把握的错误，没把握的 verdict 写\"存疑\"；没有就空数组。\n" +
 +            "- 每条的 quote 必须是转写里的原话短引用（不超过20个字），time 用那句话行首的时间，绝不编造。\n" +
++            "- quote：从今天内容提炼一句给老人的简短忠告口诀，口语化、好记，不超过20个字。\n" +
 +            "- text 和 correction 用简体中文，简短。\n"
 +        var done: DailyDigest? = null
 +        for (attempt in 1..2) {
@@ -526,6 +607,7 @@ index 0000000..2f23e82
 +            persist(DailyDigest(date, status = "failed"))
 +        } else {
 +            persist(done)
++            bumpIssue()
 +            onGenerated(date)
 +        }
 +        onChange()
@@ -538,7 +620,22 @@ index 0000000..2f23e82
 +        fun items(key: String) = root[key].arr().mapNotNull { DigestItem.from(it) }
 +        val points = items("points"); val questions = items("questions"); val checks = items("checks")
 +        if (points.isEmpty() && questions.isEmpty() && checks.isEmpty()) return null
-+        return DailyDigest(date, "done", Instant.now(), points, questions, checks)
++        return DailyDigest(date, "done", Instant.now(), points, questions, checks, root["quote"].str()?.trim() ?: "")
++    }
++
++    fun issueNumber(): Int = try {
++        val f = File(dir, "meta.json")
++        if (f.isFile) Json.parseObject(f.readText())?.get("issue")?.num()?.toInt() ?: 0 else 0
++    } catch (_: Exception) { 0 }
++
++    private fun bumpIssue() {
++        try {
++            dir.mkdirs()
++            val target = File(dir, "meta.json")
++            val tmp = File(dir, "meta.json.tmp")
++            tmp.writeText(Json.write(mapOf("issue" to issueNumber() + 1), pretty = false))
++            if (!tmp.renameTo(target)) tmp.delete()
++        } catch (e: Exception) { Log.d("summaries: issue save failed ${e.javaClass.simpleName}") }
 +    }
 +
 +    private fun persist(d: DailyDigest) {
@@ -559,12 +656,36 @@ index 0000000..2f23e82
 +}
 +
 +object SummariesViews {
++    val CARD_BG = android.graphics.Color.parseColor("#EDF2FA")
++    val CARD_INK = android.graphics.Color.parseColor("#2B3B55")
++    val CARD_ACCENT = android.graphics.Color.parseColor("#4A7BD9")
++
++    fun bitmap(context: android.content.Context, name: String, sample: Int = 1): android.graphics.Bitmap? = try {
++        context.assets.open("art/$name").use {
++            val o = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
++            android.graphics.BitmapFactory.decodeStream(it, null, o)
++        }
++    } catch (_: Exception) { null }
++
++    fun avatar(ui: Ui, name: String, size: Int): android.widget.ImageView {
++        val iv = android.widget.ImageView(ui.context)
++        iv.layoutParams = LinearLayout.LayoutParams(ui.dp(size), ui.dp(size))
++        iv.background = ui.rounded(android.graphics.Color.WHITE, size * 0.3)
++        iv.clipToOutline = true
++        iv.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
++        val b = bitmap(ui.context, name, sample = 4)
++        if (b == null) iv.visibility = android.view.View.GONE
++        else { iv.setImageBitmap(b); iv.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }
++        return iv
++    }
++
 +    fun card(ui: Ui, c: DigestCard): LinearLayout = LinearLayout(ui.context).apply {
 +        orientation = LinearLayout.VERTICAL
-+        background = ui.rounded(Palette.card, 22)
-+        setPadding(ui.dp(16), ui.dp(13), ui.dp(16), ui.dp(13))
-+        addView(ui.text(c.label, 12f, Palette.link, bold = true, lines = 1).apply { fontFeatureSettings = "tnum" })
-+        addView(ui.text(c.text, 14f, Palette.ink).apply { leading(1.45f) }, ui.lp(top = 6))
++        background = ui.rounded(CARD_BG, 22)
++        setPadding(ui.dp(14), ui.dp(12), ui.dp(16), ui.dp(14))
++        addView(ui.row(10, avatar(ui, "deepseek-baozhe-jingyu-shuijiao.webp", 40),
++                       ui.text(c.label, 12f, CARD_ACCENT, bold = true, lines = 1).apply { fontFeatureSettings = "tnum" }))
++        addView(ui.text(c.text, 14f, CARD_INK).apply { leading(1.45f) }, ui.lp(top = 8))
 +    }
 +}
 diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
