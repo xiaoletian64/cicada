@@ -63,6 +63,13 @@ jobs:
           CICADA_KEYSTORE_PASSWORD: ${{ secrets.CICADA_KEYSTORE_PASSWORD }}
           CICADA_KEY_ALIAS: notesvault
 
+      - name: Build debug (diagnostics)
+        run: |
+          cd cicada/android
+          unset ANDROID_SDK_ROOT
+          scripts/gradle.sh :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk build/Cicada-debug.apk
+
       - name: Locate APK
         run: |
           find cicada/android -name "Cicada-*-Android.apk" -o -name "Cicada-unsigned.apk" | head -3
@@ -72,5 +79,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cicada-lc-apk
-          path: cicada/android/build/Cicada-*-Android.apk
+          path: |
+            cicada/android/build/Cicada-*-Android.apk
+            cicada/android/build/Cicada-debug.apk
           if-no-files-found: error
