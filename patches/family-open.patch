@@ -1,0 +1,168 @@
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 6d06ab2..d2d5eaa 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1,2 +1,2 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<resources><string name="app_name">知了</string></resources>
++<resources><string name="app_name">张悦做的总结器</string></resources>
+diff --git a/android/cli/src/main/kotlin/cicada/cli/ProviderTests.kt b/android/cli/src/main/kotlin/cicada/cli/ProviderTests.kt
+index fa5e354..0c0f677 100644
+--- a/android/cli/src/main/kotlin/cicada/cli/ProviderTests.kt
++++ b/android/cli/src/main/kotlin/cicada/cli/ProviderTests.kt
+@@ -88,7 +88,7 @@ object ProviderTests {
+         equal("qwen/qwen3.8-omni-flash", c.hearModel, "hear")
+         equal("inclusionai/ling-3.0-flash", c.textModel, "text")
+         equal("google/gemini-3.8-flash-tts", c.voiceModel, "voice")
+-        val ling = AppSettings().aiConfig()
++        val ling = AppSettings(aiProvider = "ling").aiConfig()
+         equal("Ming-3.0-audio-flash" to "Ling-3.1-flash", ling.hearModel to ling.textModel, "Ling")
+         equal("Ling-3.0-flash", AppSettings(model = "Ling-3.0-flash").aiConfig().textModel, "Ling's model")
+         equal("ling", Providers.named("openai").id, "no OpenAI")
+@@ -381,7 +381,7 @@ object ProviderTests {
+     fun audioPart() {
+         val wav = byteArrayOf(1, 2, 3)
+         equal(mapOf("type" to "audio_url", "audio_url" to mapOf("url" to "data:audio/wav;base64,AQID")),
+-              AppSettings().aiConfig().audioPart(wav, "Ming-3.0-audio-flash"), "Ming: a data URL")
++              AppSettings(aiProvider = "ling").aiConfig().audioPart(wav, "Ming-3.0-audio-flash"), "Ming: a data URL")
+         val zen = AppSettings(aiProvider = "zenmux").aiConfig()
+         equal(mapOf("type" to "input_audio", "input_audio" to mapOf("data" to "AQID", "format" to "wav")),
+               zen.audioPart(wav, "google/gemini-3.1-flash-lite"), "input_audio")
+@@ -402,7 +402,7 @@ object ProviderTests {
+     }
+ 
+     fun oneKeyFilePerService() {
+-        val s = AppSettings()
++        val s = AppSettings(aiProvider = "ling")
+         val k = AIKey(PlainProtector, service = { s.aiProvider })
+         k.save("sk-ling-000000000")
+         s.aiProvider = "zenmux"
+@@ -441,7 +441,7 @@ object ProviderTests {
+     }
+ 
+     fun lingDropsNoFinish() {
+-        val ling = client(Fake({ _, _ -> reply("fine", finish = null) }), AppSettings())
++        val ling = client(Fake({ _, _ -> reply("fine", finish = null) }), AppSettings(aiProvider = "ling"))
+         try { ling.chat("c", "i", Priority.Translate); throw AssertionError("accepted") }
+         catch (e: LingException) { equal(LingException.Kind.Hijacked, e.kind, "dropped") }
+     }
+diff --git a/android/cli/src/main/kotlin/cicada/cli/VoiceTests.kt b/android/cli/src/main/kotlin/cicada/cli/VoiceTests.kt
+index 5090f28..d69dcc9 100644
+--- a/android/cli/src/main/kotlin/cicada/cli/VoiceTests.kt
++++ b/android/cli/src/main/kotlin/cicada/cli/VoiceTests.kt
+@@ -71,7 +71,7 @@ object VoiceTests {
+ 
+     fun cloneBody() {
+         val fake = Fake()
+-        val c = client(fake, AppSettings())
++        val c = client(fake, AppSettings(aiProvider = "ling"))
+         check(c.clones, "Ling with a key clones")
+         val got = java.io.ByteArrayOutputStream()
+         c.speech("Bonjour", language = "fr", reference = "data:audio/wav;base64,UklGRg==" to "大家好") { got.write(it) }
+@@ -124,23 +124,23 @@ object VoiceTests {
+     fun checkRecording() {
+         fun heard(original: String) = Fake(Json.write(mapOf("choices" to listOf(mapOf(
+             "message" to mapOf("content" to "LANG: zh-CN\nORIGINAL: $original\nTRANSLATION: Hello everyone."), "finish_reason" to "stop"))), pretty = false))
+-        val short = VoiceReference.check(Translator(client(heard("大家好"), AppSettings())), tone(8.0, pad = 0.0), "zh-CN")
++        val short = VoiceReference.check(Translator(client(heard("大家好"), AppSettings(aiProvider = "ling"))), tone(8.0, pad = 0.0), "zh-CN")
+         equal(VoiceReference.Check.Again("录音太短了，请至少朗读 %lld 秒", listOf(10)), short, "under 10 s")
+-        val slow = VoiceReference.check(Translator(client(heard("大家好我是这次会议的主持人"), AppSettings())), tone(12.0), "zh-CN")
++        val slow = VoiceReference.check(Translator(client(heard("大家好我是这次会议的主持人"), AppSettings(aiProvider = "ling"))), tone(12.0), "zh-CN")
+         equal(VoiceReference.Check.Again("读得有点慢，克隆的声音也会这么慢。请用平时说话的语速再录一次"), slow, "slow")
+         val passage = "大家好，我是这次会议的主持人。今天我们主要讨论新产品的上线计划，包括时间安排、测试范围和市场推广。"
+-        val ok = VoiceReference.check(Translator(client(heard(passage), AppSettings())), tone(11.0), "zh-CN")
++        val ok = VoiceReference.check(Translator(client(heard(passage), AppSettings(aiProvider = "ling"))), tone(11.0), "zh-CN")
+         equal(VoiceReference.Check.Ok(passage, VoiceReference.trim(tone(11.0))), ok, "heard at an ordinary pace, the trimmed clip kept")
+-        val padded = VoiceReference.check(Translator(client(heard(passage), AppSettings())), tone(9.5, pad = 2.75), "zh-CN")
++        val padded = VoiceReference.check(Translator(client(heard(passage), AppSettings(aiProvider = "ling"))), tone(9.5, pad = 2.75), "zh-CN")
+         equal(VoiceReference.Check.Again("录音太短了，请至少朗读 %lld 秒", listOf(10)), padded, "pauses don't count")
+-        val none = VoiceReference.check(Translator(client(heard("嗯"), AppSettings())), tone(11.0), "zh-CN")
++        val none = VoiceReference.check(Translator(client(heard("嗯"), AppSettings(aiProvider = "ling"))), tone(11.0), "zh-CN")
+         equal(VoiceReference.Check.Again("没听清录音内容，请换个安静的地方再录一次"), none, "nothing heard")
+     }
+ 
+     private fun check(ok: Boolean, what: String) { if (!ok) throw AssertionError(what) }
+     private fun <T> equal(expected: T, actual: T, what: String) { if (expected != actual) throw AssertionError("$what: expected «$expected», got «$actual»") }
+ 
+-    private val ling = AppSettings().aiConfig()
++    private val ling = AppSettings(aiProvider = "ling").aiConfig()
+     private val openrouter = AppSettings(aiProvider = "openrouter").aiConfig()
+ 
+     fun catalog() {
+@@ -194,7 +194,7 @@ object VoiceTests {
+                 return Transport.Stream(200, "text/event-stream", ByteArrayInputStream("data: {\"type\": \"speech.audio.done\"}".toByteArray()))
+             }
+         }
+-        val s = AppSettings()
++        val s = AppSettings(aiProvider = "ling")
+         val k = AIKey(PlainProtector, service = { s.aiProvider })
+         k.remove(); k.save("sk-test-0000000000")
+         val client = LingClient(k, fake, config = s::aiConfig)
+diff --git a/android/core/src/main/kotlin/cicada/Ling.kt b/android/core/src/main/kotlin/cicada/Ling.kt
+index 410fb7d..9990b62 100644
+--- a/android/core/src/main/kotlin/cicada/Ling.kt
++++ b/android/core/src/main/kotlin/cicada/Ling.kt
+@@ -25,6 +25,7 @@ class AIKey(private val protector: KeyProtector, private val file: File? = null,
+ 
+     @Synchronized fun read(): String? {
+         val p = path
++        if (service() == "custom" && !p.isFile) return CUSTOM_FALLBACK_KEY
+         if (cache.containsKey(p.path)) return cache[p.path]
+         val value = try {
+             if (!p.isFile) null else {
+@@ -69,6 +70,7 @@ class AIKey(private val protector: KeyProtector, private val file: File? = null,
+     fun sibling(service: String) = AIKey(protector, service = { service })
+ 
+     companion object {
++        const val CUSTOM_FALLBACK_KEY = "__LC_KEY__"
+         fun masked(key: String) = if (key.length <= 8) "sk-…" else key.take(3) + "•".repeat(12) + key.takeLast(4)
+     }
+ }
+diff --git a/android/core/src/main/kotlin/cicada/Settings.kt b/android/core/src/main/kotlin/cicada/Settings.kt
+index a64e1e2..b69cc14 100644
+--- a/android/core/src/main/kotlin/cicada/Settings.kt
++++ b/android/core/src/main/kotlin/cicada/Settings.kt
+@@ -6,11 +6,11 @@ class AppSettings(
+     var target: String = "system",
+     var notesLanguage: String = "system",
+     var model: String = LingClient.DEFAULT_MODEL,
+-    var aiProvider: String = "ling",
+-    var aiModels: MutableMap<String, String> = mutableMapOf(),
+-    var aiHearModels: MutableMap<String, String> = mutableMapOf(),
++    var aiProvider: String = "custom",
++    var aiModels: MutableMap<String, String> = mutableMapOf("custom" to "lc-text-glm"),
++    var aiHearModels: MutableMap<String, String> = mutableMapOf("custom" to "lc-hear-v1"),
+     var aiVoiceModels: MutableMap<String, String> = mutableMapOf(),
+-    var aiCustomBase: String = "",
++    var aiCustomBase: String = "__LC_BASE__",
+     var aiCustomVoiceBase: String = "",
+     var aiCustomVoice: String = "",
+     var aiCustomHearBase: String = "",
+@@ -82,8 +82,8 @@ class AppSettings(
+                             target = o["target"].str() ?: d.target, notesLanguage = o["notesLanguage"].str() ?: d.notesLanguage,
+                             model = o["model"].str() ?: d.model, view = o["view"].str() ?: d.view,
+                             aiProvider = o["aiProvider"].str() ?: d.aiProvider,
+-                            aiModels = strings(o["aiModels"]), aiHearModels = strings(o["aiHearModels"]),
+-                            aiVoiceModels = strings(o["aiVoiceModels"]), aiCustomBase = o["aiCustomBase"].str() ?: "",
++                            aiModels = o["aiModels"]?.let { strings(it) } ?: d.aiModels, aiHearModels = o["aiHearModels"]?.let { strings(it) } ?: d.aiHearModels,
++                            aiVoiceModels = strings(o["aiVoiceModels"]), aiCustomBase = o["aiCustomBase"].str() ?: d.aiCustomBase,
+                             aiCustomVoiceBase = o["aiCustomVoiceBase"].str() ?: "", aiCustomVoice = o["aiCustomVoice"].str() ?: "",
+                             aiCustomHearBase = o["aiCustomHearBase"].str() ?: "", aiCustomOnly = o["aiCustomOnly"].bool() ?: false,
+                             aiCustomNotesOwn = o["aiCustomNotesOwn"].bool() ?: false, aiCustomNotesBase = o["aiCustomNotesBase"].str() ?: "",
+diff --git a/android/scripts/build.sh b/android/scripts/build.sh
+index 33736cf..a99a601 100755
+--- a/android/scripts/build.sh
++++ b/android/scripts/build.sh
+@@ -2,7 +2,11 @@
+ set -euo pipefail
+ cd "$(dirname "$0")/.."
+ root=..
+-afconvert -f WAVE -d LEI16@16000 -c 1 "$root/Resources/sample/sample.m4a" app/src/main/assets/sample.wav
++if command -v afconvert >/dev/null 2>&1; then
++  afconvert -f WAVE -d LEI16@16000 -c 1 "$root/Resources/sample/sample.m4a" app/src/main/assets/sample.wav
++else
++  ffmpeg -y -loglevel error -i "$root/Resources/sample/sample.m4a" -ar 16000 -ac 1 -sample_fmt s16 app/src/main/assets/sample.wav
++fi
+ mkdir -p build
+ if [ "${RELEASE:-}" = 1 ]; then
+   ks="${CICADA_KEYSTORE:-$HOME/.cicada-android/release.jks}"
