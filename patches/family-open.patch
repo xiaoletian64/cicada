@@ -1,8 +1,17 @@
 diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
-index 5b58e77..9813005 100644
+index 5b58e77..f1ac4ce 100644
 --- a/android/app/src/main/AndroidManifest.xml
 +++ b/android/app/src/main/AndroidManifest.xml
-@@ -46,6 +46,7 @@
+@@ -13,6 +13,8 @@
+     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+     <!-- The daily update check: waits for a network, and keeps its schedule across a restart. -->
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
++    <!-- 电池白名单：别让系统把正在听的服务杀了，授权就还能复用。 -->
++    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+     <!-- 存到文件夹: whether anything opens a saved Markdown file or its folder (else the link is left out). -->
+     <queries>
+@@ -46,6 +48,7 @@
          <activity android:name=".ListeningActivity" android:exported="false" android:parentActivityName=".MainActivity" android:launchMode="singleTop" />
          <activity android:name=".RecordsActivity" android:exported="false" android:parentActivityName=".MainActivity" />
          <activity android:name=".RecordActivity" android:exported="false" android:parentActivityName=".MainActivity" />
@@ -11,7 +20,7 @@ index 5b58e77..9813005 100644
          <activity android:name=".AiServiceActivity" android:exported="false" android:parentActivityName=".SettingsActivity" />
          <activity android:name=".VoicesActivity" android:exported="false" android:parentActivityName=".SettingsActivity" />
 diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/App.kt b/android/app/src/main/kotlin/com/wquguru/cicada/App.kt
-index bca75ab..056c7b9 100644
+index bca75ab..5b128ab 100644
 --- a/android/app/src/main/kotlin/com/wquguru/cicada/App.kt
 +++ b/android/app/src/main/kotlin/com/wquguru/cicada/App.kt
 @@ -1,8 +1,14 @@
@@ -54,7 +63,15 @@ index bca75ab..056c7b9 100644
          notes.finalDone = { id -> main.post { folderExport.settled(id) } }
          main.post { folderExport.retry() }
          ling.onChange(::changed)
-@@ -207,6 +217,7 @@ class CicadaApp : Application() {
+@@ -199,6 +209,7 @@ class CicadaApp : Application() {
+         source.onEnded = { reason ->
+             if (reason != null) {
+                 Log.d("listen: source ended $reason")
++                if (reason == "unavailable") ListenService.invalidate()
+                 startProblem = Strings.L("声音来源停了")
+                 stopListening()
+             }
+@@ -207,6 +218,7 @@ class CicadaApp : Application() {
          overlayThisMeeting = false
          overlay.collapsed = false
          listen.start(source, kind)
@@ -62,7 +79,7 @@ index bca75ab..056c7b9 100644
          startRecording()
          watchEnd()
          if (kind == "mic") background.execute { voice.warm() }
-@@ -379,6 +390,7 @@ class CicadaApp : Application() {
+@@ -379,6 +391,7 @@ class CicadaApp : Application() {
  
      fun stopListening(endedAt: java.time.Instant? = null, then: (() -> Unit)? = null) {
          voice.stop()
@@ -70,6 +87,14 @@ index bca75ab..056c7b9 100644
          autoEnded = false
          endWatch = null
          setEnding(null)
+@@ -394,7 +407,6 @@ class CicadaApp : Application() {
+             main.post {
+                 starting = 0
+                 micSilenced = false
+-                stopService(Intent(this, ListenService::class.java))
+                 samplePlayer?.release(); samplePlayer = null
+                 changed()
+                 then?.invoke()
 @@ -441,6 +453,25 @@ class CicadaApp : Application() {
  
      fun saveSettings() { settings.save(); SpeakerLabels.voices = settings.speakerVoices; changed() }
@@ -96,9 +121,47 @@ index bca75ab..056c7b9 100644
      // MARK: AI 服务
  
      fun noKeyText(): String = ling.provider.let { p ->
+@@ -567,8 +598,22 @@ class CicadaApp : Application() {
+             main.postDelayed({
+                 if (!listen.listening || importing !== source) return@postDelayed
+                 val start = listen.sessionId?.let { store.get(it) }?.startedAt
+-                stopListening(endedAt = start?.plusMillis((source.done * 1000).toLong()))
+-            }, if (reason == null) 3000 else 0)
++                if (reason != null) { stopListening(endedAt = start?.plusMillis((source.done * 1000).toLong())); return@postDelayed }
++                var lastCount = -1
++                var lastChange = System.currentTimeMillis()
++                val deadline = System.currentTimeMillis() + 240_000
++                val poll = object : Runnable {
++                    override fun run() {
++                        if (!listen.listening || importing !== source) return
++                        val n = listen.sessionId?.let { store.lines(it).size } ?: 0
++                        val now = System.currentTimeMillis()
++                        if (n != lastCount) { lastCount = n; lastChange = now }
++                        if (now - lastChange >= 5000 || now > deadline) stopListening(endedAt = start?.plusMillis((source.done * 1000).toLong()))
++                        else main.postDelayed(this, 1000)
++                    }
++                }
++                main.postDelayed(poll, 1500)
++            }, if (reason == null) 1000 else 0)
+         }
+         overlayClosed = true
+         importing = source
+diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/Capture.kt b/android/app/src/main/kotlin/com/wquguru/cicada/Capture.kt
+index fe84983..8f0bd24 100644
+--- a/android/app/src/main/kotlin/com/wquguru/cicada/Capture.kt
++++ b/android/app/src/main/kotlin/com/wquguru/cicada/Capture.kt
+@@ -67,8 +67,6 @@ class PlaybackSource(private val projection: MediaProjection, private val ownUid
+             .build()
+         return AudioRecord.Builder().setAudioFormat(format).setBufferSizeInBytes(bufferBytes).setAudioPlaybackCaptureConfig(config).build()
+     }
+-
+-    override fun released() { projection.stop() }
+ }
+ 
+ class MicSource(private val context: android.content.Context) : RecordSource() {
 diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt b/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt
 new file mode 100644
-index 0000000..f8333af
+index 0000000..dc4bee0
 --- /dev/null
 +++ b/android/app/src/main/kotlin/com/wquguru/cicada/DailyReportActivity.kt
 @@ -0,0 +1,175 @@
@@ -176,7 +239,7 @@ index 0000000..f8333af
 +        section(column, L("问了哪些问题"), report.questions)
 +        quoteBlock(column, report.quote)
 +        sourcesSection(column, report)
-+        column.addView(ui.text(LF("—— 张悦做的总结器 · 第 %lld 期 · %@", app.summaries.issueNumber(), date), 13f, MUTED), ui.lp(top = 24))
++        column.addView(ui.text(LF("—— 张乐做的总结器 · 第 %lld 期 · %@", app.summaries.issueNumber(), date), 13f, MUTED), ui.lp(top = 24))
 +        column.addView(ui.text(L("形象：鱼塘美图池 · 画风 koharunee（CC BY-NC-SA）"), 12f, MUTED), ui.lp(top = 8))
 +    }
 +
@@ -277,6 +340,121 @@ index 0000000..f8333af
 +        private const val SAFE_ART = "deepseek-bao-bi-jujue.webp"
 +    }
 +}
+diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/FileSource.kt b/android/app/src/main/kotlin/com/wquguru/cicada/FileSource.kt
+index 1ef6dfd..2429832 100644
+--- a/android/app/src/main/kotlin/com/wquguru/cicada/FileSource.kt
++++ b/android/app/src/main/kotlin/com/wquguru/cicada/FileSource.kt
+@@ -9,7 +9,7 @@ import cicada.AudioSource
+ import cicada.Log
+ import cicada.Segmenter
+ 
+-class FileSource(private val context: Context, private val uri: Uri, private val speed: Double = 2.5) : AudioSource {
++class FileSource(private val context: Context, private val uri: Uri, private val speed: Double = 8.0) : AudioSource {
+     override var onSamples: ((ShortArray) -> Unit)? = null
+     override var onEnded: ((String?) -> Unit)? = null
+     @Volatile private var stopped = false
+diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/ListenService.kt b/android/app/src/main/kotlin/com/wquguru/cicada/ListenService.kt
+index fecc6ed..4c41044 100644
+--- a/android/app/src/main/kotlin/com/wquguru/cicada/ListenService.kt
++++ b/android/app/src/main/kotlin/com/wquguru/cicada/ListenService.kt
+@@ -20,6 +20,8 @@ import cicada.Log
+ import cicada.Strings.L
+ 
+ class ListenService : Service() {
++    private var idleWatch: (() -> Unit)? = null
++
+     override fun onBind(intent: Intent?): IBinder? = null
+ 
+     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+@@ -28,6 +30,7 @@ class ListenService : Service() {
+         if (intent?.action == ACTION_KEEP) { app.keepRecording(); return START_NOT_STICKY }
+         val kind = intent?.getStringExtra("kind") ?: run { stopSelf(); return START_NOT_STICKY }
+         channel(this)
++        watchIdle(app)
+         val type = when (kind) {
+             "playback" -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+             "import" -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+@@ -51,19 +54,35 @@ class ListenService : Service() {
+         val source = if (kind == "playback") {
+             val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("data", Intent::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra("data")
+             val code = intent.getIntExtra("code", Activity.RESULT_CANCELED)
+-            val projection = data?.let { (getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(code, it) }
++            val projection = cached ?: data?.let { (getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).getMediaProjection(code, it) }
+             if (projection == null) { app.startProblem = L("没能开始听"); app.starting = 0; app.changed(); stopSelf(); return START_NOT_STICKY }
+-            projection.registerCallback(object : MediaProjection.Callback() {
+-                override fun onStop() { if (app.listen.listening && app.listen.sourceKind == "playback") app.stopListening() }
+-            }, app.main)
++            if (projection !== cached) {
++                cached = projection
++                projection.registerCallback(object : MediaProjection.Callback() {
++                    override fun onStop() { cached = null; if (app.listen.listening && app.listen.sourceKind == "playback") app.stopListening() }
++                }, app.main)
++            }
+             PlaybackSource(projection, applicationInfo.uid)
+         } else MicSource(applicationContext)
+         app.began(source, kind)
+         return START_NOT_STICKY
+     }
+ 
++    private fun watchIdle(app: cicada.App) {
++        if (idleWatch != null) return
++        idleWatch = app.observe {
++            if (!app.listen.listening && app.importing == null && app.ending == null) {
++                stopForeground(STOP_FOREGROUND_REMOVE)
++                idleWatch?.invoke(); idleWatch = null
++            }
++        }
++    }
++
+     override fun onDestroy() {
++        idleWatch?.invoke(); idleWatch = null
+         stopForeground(STOP_FOREGROUND_REMOVE)
++        cached?.let { try { it.stop() } catch (_: Exception) {} }
++        cached = null
+         super.onDestroy()
+     }
+ 
+@@ -72,6 +91,12 @@ class ListenService : Service() {
+         const val ACTION_STOP = "com.wquguru.cicada.STOP"
+         const val ACTION_KEEP = "com.wquguru.cicada.KEEP"
+         private const val CHANNEL = "listening"
++        // TODO: 复用窗口依据 Android 14 行为变更：MediaProjection 实例一旦 stop()，其授权会话即作废（volcengine.com/article/1422375 实证 + AOSP MediaProjectionManagerService「Reusing token」与 5 分钟 begin-using 超时）；因此 PlaybackSource 不 stop、由本服务持有，服务销毁时才 stop 并清缓存重新弹框
++        @Volatile private var cached: MediaProjection? = null
++
++        fun reusable(): Boolean = cached != null
++
++        fun invalidate() { cached = null }
+         private var lastText: String? = null
+ 
+         fun channel(context: Context) {
+@@ -164,6 +189,17 @@ class ProjectionActivity : Activity() {
+ 
+     private fun next() {
+         if (kind == "playback") {
++            if (ListenService.reusable()) {
++                startForegroundService(Intent(this, ListenService::class.java).putExtra("kind", kind))
++                finish(); return
++            }
++            val pm = getSystemService(android.os.PowerManager::class.java)
++            if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
++                try {
++                    startActivityForResult(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName")), 3)
++                    return
++                } catch (_: Exception) {}
++            }
+             val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+             val consent = if (Build.VERSION.SDK_INT >= 34)
+                 mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+@@ -178,7 +214,8 @@ class ProjectionActivity : Activity() {
+ 
+     @Deprecated("Deprecated in Java")
+     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+-        if (resultCode == RESULT_OK && data != null) {
++        if (requestCode == 3) { next(); return }
++        if (requestCode == 2 && resultCode == RESULT_OK && data != null) {
+             startForegroundService(Intent(this, ListenService::class.java).putExtra("kind", kind).putExtra("code", resultCode).putExtra("data", data))
+         } else {
+             Log.d("projection: declined")
 diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/ListeningActivity.kt b/android/app/src/main/kotlin/com/wquguru/cicada/ListeningActivity.kt
 index 0d22dc9..be63c1b 100644
 --- a/android/app/src/main/kotlin/com/wquguru/cicada/ListeningActivity.kt
@@ -299,10 +477,85 @@ index 0d22dc9..be63c1b 100644
                  background = ui.rounded(Palette.card, 22)
                  setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(20))
 diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/MainActivity.kt b/android/app/src/main/kotlin/com/wquguru/cicada/MainActivity.kt
-index 22d9805..55afc8b 100644
+index 22d9805..6aad8b4 100644
 --- a/android/app/src/main/kotlin/com/wquguru/cicada/MainActivity.kt
 +++ b/android/app/src/main/kotlin/com/wquguru/cicada/MainActivity.kt
-@@ -195,11 +195,15 @@ class MainActivity : Activity() {
+@@ -39,6 +39,7 @@ class MainActivity : Activity() {
+         ui = Ui(this)
+         if (!cicada.settings.onboarded) startActivity(Intent(this, OnboardingActivity::class.java))
+         startFromTile = intent?.getStringExtra("start")
++        autoStart()
+         top = FrameLayout(this); recent = FrameLayout(this)
+         val body = ui.stack(8, top, recent).apply { setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(24)) }
+         builtTitle = L("会议记录")
+@@ -75,6 +76,13 @@ class MainActivity : Activity() {
+ 
+     private val micDenied get() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+ 
++    private fun autoStart() {
++        val app = cicada
++        if (autoAsked || !app.settings.onboarded || startFromTile != null) return
++        autoAsked = true
++        if (!app.listen.listening && app.importing == null) app.startListening(this, "playback")
++    }
++
+     private fun renderTop() {
+         val app = cicada
+         val file = app.importing
+@@ -119,7 +127,6 @@ class MainActivity : Activity() {
+ 
+     private fun startCard(): LinearLayout {
+         val app = cicada
+-        val pb = app.settings.source != "mic"
+         clockText = null
+         val card = ui.card(gap = 16)
+         if (app.autoEnded) card.addView(LinearLayout(this).apply {
+@@ -131,37 +138,22 @@ class MainActivity : Activity() {
+                 addView(ui.textButton(L("查看纪要")) { startActivity(Intent(this@MainActivity, RecordActivity::class.java).putExtra("id", id)) })
+             }
+         }, ui.lp(top = 0).apply { bottomMargin = ui.dp(12) })
+-        card.addView(ui.segmented(listOf("playback" to L("手机里的声音"), "mic" to L("面对面")), app.settings.source) {
+-            app.settings.source = it; app.saveSettings(); shownTop = null; renderTop()
+-        })
+-        val desc = LinearLayout(this).apply {
++        card.addView(LinearLayout(this).apply {
+             orientation = LinearLayout.HORIZONTAL
+             gravity = Gravity.CENTER_VERTICAL
+             addView(ui.logo(44))
+             addView(ui.stack(2,
+-                ui.text(if (pb) L("视频、直播、网课里的声音") else L("用麦克风听身边的人"), 17f, Palette.ink, bold = true),
+-                ui.helper(if (pb) L("通话和会议 app 的声音系统不让录，改用“面对面”") else L("线下开会；有人在线上就把会议 app 开外放"))), ui.weight().apply { leftMargin = ui.dp(12) })
+-        }
+-        card.addView(desc, ui.lp(top = 16))
+-        val lang = LinearLayout(this).apply {
+-            orientation = LinearLayout.HORIZONTAL
+-            gravity = Gravity.CENTER
+-            minimumHeight = ui.dp(44)
+-            setPadding(ui.dp(16), 0, ui.dp(12), 0)
+-            addView(ui.text(L("自动识别"), 15f, Palette.secondary))
+-            addView(ui.icon(R.drawable.i_arrow_right, 16, Palette.secondary), LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)).apply { leftMargin = ui.dp(8); rightMargin = ui.dp(8) })
+-            addView(ui.text(NotesViews.languageName(app.settings.targetCode), 15f, Palette.ink, medium = true))
+-            addView(ui.icon(R.drawable.i_chevron_down, 18, Palette.tertiary), LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)).apply { leftMargin = ui.dp(6) })
+-            contentDescription = L("翻译成") + " " + NotesViews.languageName(app.settings.targetCode)
+-            ui.tappable(this, 22, ui.rounded(Palette.ground, 22)) { chooseTarget() }
+-        }
+-        card.addView(lang, ui.lp(top = 16))
++                ui.text(L("视频、直播、网课里的声音"), 17f, Palette.ink, bold = true),
++                ui.helper(L("点开始听，切到别的 app 也照常听"))), ui.weight().apply { leftMargin = ui.dp(12) })
++        })
+         app.startProblem?.let { card.addView(ui.text(it, 14f, Palette.link).apply { accessibilityLiveRegion = 1 }, ui.lp(top = 16)) }
+         if (micDenied && app.startProblem != null)
+             card.addView(ui.textButton(L("去系统设置开启麦克风权限")) {
+                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+             }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL; setPadding(ui.dp(4), 0, ui.dp(4), 0) }, ui.lp(top = 4, width = -2))
+-        card.addView(ui.button(L("开始听"), "primary", R.drawable.i_waves) { app.startListening(this, app.settings.source) }, ui.lp(top = 16))
++        card.addView(ui.button(L("开始听"), "primary", R.drawable.i_waves) { app.startListening(this, "playback") }, ui.lp(top = 16))
++        card.addView(ui.button(L("导入录音"), "quiet", R.drawable.i_import) { startActivity(Intent(this, ImportActivity::class.java)) }, ui.lp(top = 8))
++        card.addView(ui.textButton(L("面对面听")) { app.startListening(this, "mic") }.apply { gravity = Gravity.CENTER }, ui.lp(top = 4, width = -2))
+         return card
+     }
+ 
+@@ -195,11 +187,15 @@ class MainActivity : Activity() {
          val app = cicada
          val sessions = app.store.all().take(60)
          val liveId = if (app.listen.listening) app.listen.sessionId else null
@@ -319,10 +572,14 @@ index 22d9805..55afc8b 100644
          if (sessions.isEmpty() && !app.store.loaded) column.addView(android.widget.ProgressBar(this).apply { isIndeterminate = true; contentDescription = L("正在加载…") }, ui.lp(top = 16, width = ui.dp(32), height = ui.dp(32)))
          else if (sessions.isEmpty()) column.addView(ui.helper(L("还没有会议记录")).apply { setPadding(ui.dp(16), ui.dp(20), 0, 0) })
          val days = LinkedHashMap<String, MutableList<Session>>()
-@@ -211,6 +215,23 @@ class MainActivity : Activity() {
+@@ -211,13 +207,26 @@ class MainActivity : Activity() {
          recent.addView(column)
      }
  
+-    private fun chooseTarget() {
+-        val app = cicada
+-        val options = listOf("system" to L("跟随系统")) + Languages.targets.map { it.code to it.name }
+-        ui.choose(this, L("翻译成"), options, app.settings.target) { app.settings.target = it; app.saveSettings(); shownTop = null; renderTop() }
 +    private fun dailyEntry(app: CicadaApp): LinearLayout? {
 +        val date = LocalDate.now().toString()
 +        val generating = app.summaries.generatingDate == date
@@ -338,11 +595,14 @@ index 22d9805..55afc8b 100644
 +        return ui.listRow(L("今天的总结"), meta, leading = ui.tile(R.drawable.i_doc, 40, Palette.accentPale, Palette.link)) {
 +            startActivity(Intent(this@MainActivity, DailyReportActivity::class.java))
 +        }
-+    }
+     }
+ 
+     companion object {
++        @Volatile private var autoAsked = false
 +
-     private fun chooseTarget() {
-         val app = cicada
-         val options = listOf("system" to L("跟随系统")) + Languages.targets.map { it.code to it.name }
+         fun day(at: Instant): String {
+             val local = at.atZone(ZoneId.systemDefault())
+             val d = local.toLocalDate()
 diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/Summaries.kt b/android/app/src/main/kotlin/com/wquguru/cicada/Summaries.kt
 new file mode 100644
 index 0000000..3840ed5
@@ -689,13 +949,13 @@ index 0000000..3840ed5
 +    }
 +}
 diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
-index 6d06ab2..d2d5eaa 100644
+index 6d06ab2..8cb0cbf 100644
 --- a/android/app/src/main/res/values/strings.xml
 +++ b/android/app/src/main/res/values/strings.xml
 @@ -1,2 +1,2 @@
  <?xml version="1.0" encoding="utf-8"?>
 -<resources><string name="app_name">知了</string></resources>
-+<resources><string name="app_name">张悦做的总结器</string></resources>
++<resources><string name="app_name">张乐做的总结器</string></resources>
 diff --git a/android/cli/src/main/kotlin/cicada/cli/ProviderTests.kt b/android/cli/src/main/kotlin/cicada/cli/ProviderTests.kt
 index fa5e354..0c0f677 100644
 --- a/android/cli/src/main/kotlin/cicada/cli/ProviderTests.kt

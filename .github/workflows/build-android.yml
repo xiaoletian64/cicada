@@ -24,7 +24,7 @@ jobs:
         run: |
           cd cicada
           git apply --whitespace=nowarn ../patches/family-open.patch
-          echo "1.13.0" > VERSION
+          echo "1.14.0" > VERSION
 
       - name: Inject family config from secrets
         run: |
