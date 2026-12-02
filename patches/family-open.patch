@@ -1039,6 +1039,28 @@ index 410fb7d..920d58e 100644
          fun masked(key: String) = if (key.length <= 8) "sk-…" else key.take(3) + "•".repeat(12) + key.takeLast(4)
      }
  }
+diff --git a/android/core/src/main/kotlin/cicada/ListenEngine.kt b/android/core/src/main/kotlin/cicada/ListenEngine.kt
+index 1a60ead..830d130 100644
+--- a/android/core/src/main/kotlin/cicada/ListenEngine.kt
++++ b/android/core/src/main/kotlin/cicada/ListenEngine.kt
+@@ -347,7 +347,7 @@ class ListenEngine(
+                 joined = true
+             } else {
+                 line = TranscriptLine(id = "h${++lineCount}-${seg.index}", t = seg.start, speaker = "them",
+-                                      src = heard.original, dst = heard.translation, srcLang = heard.lang, dstLang = target, voice = voice)
++                                      src = heard.original, dst = null, srcLang = heard.lang, dstLang = target, voice = voice)
+                 last = line
+             }
+             lastEnd = seg.start + seg.seconds
+@@ -373,7 +373,7 @@ class ListenEngine(
+             }
+             synchronized(gate) { inFlight.add(f) }
+         }
+-        if ((joined || line.dst == null) && line.srcLang != target) {
++        if (false && (joined || line.dst == null) && line.srcLang != target) {
+             val src = line.src
+             pool.execute {
+                 val dst = translator.translate(src, line.srcLang, target, Translator.Kind.Sentence)
 diff --git a/android/core/src/main/kotlin/cicada/Settings.kt b/android/core/src/main/kotlin/cicada/Settings.kt
 index a64e1e2..bfb4fe5 100644
 --- a/android/core/src/main/kotlin/cicada/Settings.kt
