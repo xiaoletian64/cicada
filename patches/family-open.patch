@@ -354,27 +354,10 @@ index 1ef6dfd..2429832 100644
      override var onEnded: ((String?) -> Unit)? = null
      @Volatile private var stopped = false
 diff --git a/android/app/src/main/kotlin/com/wquguru/cicada/ListenService.kt b/android/app/src/main/kotlin/com/wquguru/cicada/ListenService.kt
-index fecc6ed..4c41044 100644
+index fecc6ed..27d8dc8 100644
 --- a/android/app/src/main/kotlin/com/wquguru/cicada/ListenService.kt
 +++ b/android/app/src/main/kotlin/com/wquguru/cicada/ListenService.kt
-@@ -20,6 +20,8 @@ import cicada.Log
- import cicada.Strings.L
- 
- class ListenService : Service() {
-+    private var idleWatch: (() -> Unit)? = null
-+
-     override fun onBind(intent: Intent?): IBinder? = null
- 
-     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-@@ -28,6 +30,7 @@ class ListenService : Service() {
-         if (intent?.action == ACTION_KEEP) { app.keepRecording(); return START_NOT_STICKY }
-         val kind = intent?.getStringExtra("kind") ?: run { stopSelf(); return START_NOT_STICKY }
-         channel(this)
-+        watchIdle(app)
-         val type = when (kind) {
-             "playback" -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-             "import" -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-@@ -51,19 +54,35 @@ class ListenService : Service() {
+@@ -51,11 +51,14 @@ class ListenService : Service() {
          val source = if (kind == "playback") {
              val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("data", Intent::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra("data")
              val code = intent.getIntExtra("code", Activity.RESULT_CANCELED)
@@ -393,32 +376,20 @@ index fecc6ed..4c41044 100644
              PlaybackSource(projection, applicationInfo.uid)
          } else MicSource(applicationContext)
          app.began(source, kind)
-         return START_NOT_STICKY
-     }
+@@ -64,6 +67,8 @@ class ListenService : Service() {
  
-+    private fun watchIdle(app: cicada.App) {
-+        if (idleWatch != null) return
-+        idleWatch = app.observe {
-+            if (!app.listen.listening && app.importing == null && app.ending == null) {
-+                stopForeground(STOP_FOREGROUND_REMOVE)
-+                idleWatch?.invoke(); idleWatch = null
-+            }
-+        }
-+    }
-+
      override fun onDestroy() {
-+        idleWatch?.invoke(); idleWatch = null
          stopForeground(STOP_FOREGROUND_REMOVE)
 +        cached?.let { try { it.stop() } catch (_: Exception) {} }
 +        cached = null
          super.onDestroy()
      }
  
-@@ -72,6 +91,12 @@ class ListenService : Service() {
+@@ -72,6 +77,12 @@ class ListenService : Service() {
          const val ACTION_STOP = "com.wquguru.cicada.STOP"
          const val ACTION_KEEP = "com.wquguru.cicada.KEEP"
          private const val CHANNEL = "listening"
-+        // TODO: 复用窗口依据 Android 14 行为变更：MediaProjection 实例一旦 stop()，其授权会话即作废（volcengine.com/article/1422375 实证 + AOSP MediaProjectionManagerService「Reusing token」与 5 分钟 begin-using 超时）；因此 PlaybackSource 不 stop、由本服务持有，服务销毁时才 stop 并清缓存重新弹框
++        // TODO: 复用窗口依据 Android 14 行为变更：MediaProjection 实例一旦 stop()，其授权会话即作废；因此 PlaybackSource 不 stop、由本服务持有，服务销毁时才 stop 并清缓存重新弹框
 +        @Volatile private var cached: MediaProjection? = null
 +
 +        fun reusable(): Boolean = cached != null
@@ -427,7 +398,7 @@ index fecc6ed..4c41044 100644
          private var lastText: String? = null
  
          fun channel(context: Context) {
-@@ -164,6 +189,17 @@ class ProjectionActivity : Activity() {
+@@ -164,6 +175,17 @@ class ProjectionActivity : Activity() {
  
      private fun next() {
          if (kind == "playback") {
@@ -445,7 +416,7 @@ index fecc6ed..4c41044 100644
              val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
              val consent = if (Build.VERSION.SDK_INT >= 34)
                  mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
-@@ -178,7 +214,8 @@ class ProjectionActivity : Activity() {
+@@ -178,7 +200,8 @@ class ProjectionActivity : Activity() {
  
      @Deprecated("Deprecated in Java")
      override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -1049,7 +1020,7 @@ index 5090f28..d69dcc9 100644
          k.remove(); k.save("sk-test-0000000000")
          val client = LingClient(k, fake, config = s::aiConfig)
 diff --git a/android/core/src/main/kotlin/cicada/Ling.kt b/android/core/src/main/kotlin/cicada/Ling.kt
-index 410fb7d..9990b62 100644
+index 410fb7d..920d58e 100644
 --- a/android/core/src/main/kotlin/cicada/Ling.kt
 +++ b/android/core/src/main/kotlin/cicada/Ling.kt
 @@ -25,6 +25,7 @@ class AIKey(private val protector: KeyProtector, private val file: File? = null,
@@ -1069,7 +1040,7 @@ index 410fb7d..9990b62 100644
      }
  }
 diff --git a/android/core/src/main/kotlin/cicada/Settings.kt b/android/core/src/main/kotlin/cicada/Settings.kt
-index a64e1e2..b69cc14 100644
+index a64e1e2..bfb4fe5 100644
 --- a/android/core/src/main/kotlin/cicada/Settings.kt
 +++ b/android/core/src/main/kotlin/cicada/Settings.kt
 @@ -6,11 +6,11 @@ class AppSettings(
